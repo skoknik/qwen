@@ -43,15 +43,15 @@ type Extractor interface {
 
 ### Фаза 0 — Каркас (1-2 сессии) ✅ начато
 - [x] Структура модулей (internal/*)
-- [ ] `model`: VideoInfo / Format со всеми полями (itag, ext, protocol, vcodec...)
-- [ ] `utils`: HTTP-клиент с ретраями, User-Agent, куки; поиск подстрок (`ytInitialPlayerResponse = {...};`)
-- [ ] `extractor/registry`: регистрация + матч по домену
-- [ ] `cli`: разбор аргументов (spf13/cobra или stdlib flag), `--version`, `-h`
-- [ ] `downloader`: GET со стримингом, прогресс-бар, `.part` файл, resume (Range)
+- [x] `model`: VideoInfo / Format со всеми полями (itag, ext, protocol, vcodec...)
+- [x] `utils`: HTTP-клиент с ретраями, User-Agent, куки; поиск подстрок (`ytInitialPlayerResponse = {...};`)
+- [x] `extractor/registry`: регистрация + матч по домену
+- [x] `cli`: разбор аргументов (spf13/cobra или stdlib flag), `--version`, `-h`
+- [x] `downloader`: GET со стримингом, прогресс-бар, `.part` файл, resume (Range)
 
 ### Фаза 1 — YouTube MVP (3-5 сессий)
-- [ ] Парсинг watch-страницы → player response (JSON)
-- [ ] Форматы: adaptive/dash, itag-таблица, выбор best
+- [x] Парсинг watch-страницы → player response (JSON)
+- [x] Форматы: adaptive/dash, itag-таблица, выбор best (упрощённый quality score)
 - [ ] Извлечение подписей (signature decipher) — самый сложный кусок:
       нужно исполнять JS-функции из player-скрипта. Варианты:
       a) `dop251/goja` (JS-движок на Go) — медленно, но надёжно
@@ -90,4 +90,6 @@ type Extractor interface {
 3. Регрессия: держим таблицу тестовых URL, гоняем после каждой фазы.
 4. Решения по спорным местам (goja vs порт descrambler) принимаем в начале фазы.
 
-**Следующий шаг:** Фаза 0 — перенос текущего main.go в модули + registry + нормальный downloader.
+**Фаза 0 завершена (2025-12-24).** Структура: cmd/godl, internal/{model,utils,downloader,extractor,youtube,cli}. Старый monolithic main.go удалён. unit-тесты на utils и registry проходят.
+
+**Следующий шаг:** Фаза 1 — полноценный селектор `-f` (`bv+ba`, `[height<=720]`), signature decipher (goja или порт descrambler), плейлисты через InnerTube.
