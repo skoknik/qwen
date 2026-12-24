@@ -15,6 +15,7 @@ import (
 
 	"github.com/godl/godl/internal/downloader"
 	"github.com/godl/godl/internal/extractor"
+	"github.com/godl/godl/internal/extractor/generic"
 	_ "github.com/godl/godl/internal/extractor/youtube" // регистрация
 	"github.com/godl/godl/internal/model"
 	"github.com/godl/godl/internal/utils"
@@ -124,7 +125,9 @@ func resolve(ctx context.Context, raw string, opts *extractor.Options) (*model.V
 	}
 	e, u, err := extractor.Lookup(raw)
 	if err != nil {
-		return nil, err
+		// Fallback: пробуем generic-извлечение с самой страницы.
+		g := &generic.Extractor{}
+		return g.ExtractAny(ctx, raw, opts)
 	}
 	info, err := e.Extract(ctx, u, opts)
 	if err != nil {
