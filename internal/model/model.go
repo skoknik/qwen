@@ -46,4 +46,7 @@ type VideoInfo struct {
 	Entries   []*VideoInfo `json:"entries,omitempty"`
 	Playlist  string       `json:"playlist_title,omitempty"`
 	Requested bool         `json:"-"` // уже выбран конкретный entry
+
+	WebpageURL     string         `json:"webpage_url_full,omitempty"`
+	AdditionalData map[string]any `json:"additional_data,omitempty"`
 }

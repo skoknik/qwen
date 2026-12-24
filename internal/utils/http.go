@@ -96,3 +96,36 @@ func (c *Client) PostJSON(url string, body io.Reader) (*http.Response, error) {
 		Headers: map[string]string{"Content-Type": "application/json"},
 	})
 }
+
+// DoWithHeaders выполняет запрос с произвольными заголовками и телом,
+// возвращая ответ (вызывающий закрывает Body). Используется InnerTube API.
+func (c *Client) DoWithHeaders(method, rawURL string, body io.Reader, headers map[string]string) (*http.Response, error) {
+	var lastErr error
+	for attempt := 0; attempt < c.Retries; attempt++ {
+		req, err := http.NewRequest(method, rawURL, body)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", c.UA)
+		for _, ck := range c.Cookies {
+			req.AddCookie(ck)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := c.C.Do(req)
+		if err != nil {
+			lastErr = err
+			time.Sleep(time.Duration(attempt+1) * time.Second)
+			continue
+		}
+		if resp.StatusCode >= 500 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %d для %s", resp.StatusCode, rawURL)
+			time.Sleep(time.Duration(attempt+1) * time.Second)
+			continue
+		}
+		return resp, nil
+	}
+	return nil, lastErr
+}

@@ -4,13 +4,17 @@ package youtube
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/godl/godl/internal/extractor"
+	"github.com/godl/godl/internal/extractor/youtube/innertube"
 	"github.com/godl/godl/internal/model"
 	"github.com/godl/godl/internal/utils"
 )
@@ -74,58 +78,84 @@ type rawFormat struct {
 	HasAudio      *bool   `json:"hasAudio"`
 }
 
-func (e *Extractor) Extract(ctx context.Context, u *url.URL, opts *extractor.Options) (*model.VideoInfo, error) {
-	id := u.Query().Get("v")
-	if id == "" {
-		m := reID.FindStringSubmatch(u.String())
-		if m == nil {
-			return nil, fmt.Errorf("не удалось извлечь ID видео из %s", u)
-		}
-		id = m[1]
-	}
-	watchURL := "https://www.youtube.com/watch?v=" + id
+// innertubeFetcher адаптирует utils.Client к интерфейсу innertube.Fetcher.
+type innertubeFetcher struct{ c *utils.Client }
 
-	htmlBytes, err := opts.Client.Get(watchURL, map[string]string{
+func (f innertubeFetcher) DoWithHeaders(method, rawURL string, body io.Reader, headers map[string]string) (*http.Response, error) {
+	return f.c.DoWithHeaders(method, rawURL, body, headers)
+}
+
+func (e *Extractor) Extract(ctx context.Context, u *url.URL, opts *extractor.Options) (*model.VideoInfo, error) {
+	id := extractVideoID(u)
+	if id == "" {
+		return nil, fmt.Errorf("не удалось извлечь ID видео из %s", u)
+	}
+
+	// Путь 1: InnerTube API с перебором клиентов (android/ios/tv/web).
+	// Даёт форматы без JS-расшифровки для большинства клиентов.
+	clientUsed, data, itErr := innertube.ExtractBest(innertubeFetcher{opts.Client}, id)
+	if itErr == nil {
+		info, err := ParsePlayerResponse(data)
+		if err == nil && len(info.Formats) > 0 {
+			info.URL = "https://www.youtube.com/watch?v=" + id
+			info.WebpageURL = info.URL
+			info.AdditionalData = map[string]any{"innertube_client": clientUsed.Name}
+			return info, nil
+		}
+		if err != nil && !IsPlayability(err) {
+			itErr = err
+		}
+	}
+
+	// Путь 2: fallback — парсинг ytInitialPlayerResponse со страницы watch.
+	htmlBytes, err := opts.Client.Get("https://www.youtube.com/watch?v="+id, map[string]string{
 		"Cookie": "CONSENT=YES+1",
 	})
 	if err != nil {
+		if itErr != nil {
+			return nil, fmt.Errorf("innertube: %v; страница: %w", itErr, err)
+		}
 		return nil, err
 	}
-	html := string(htmlBytes)
-
-	jsonData, err := utils.ExtractJSONObject(html, "ytInitialPlayerResponse")
+	jsonData, err := utils.ExtractJSONObject(string(htmlBytes), "ytInitialPlayerResponse")
 	if err != nil {
-		return nil, fmt.Errorf("ytInitialPlayerResponse не найден (возможно, изменилась разметка): %w", err)
-	}
-	var pr playerResponse
-	if err := utils.MustUnmarshal(jsonData, &pr); err != nil {
+		if itErr != nil {
+			return nil, fmt.Errorf("innertube: %v; %w", itErr, err)
+		}
 		return nil, err
 	}
-	if st := pr.PlayabilityStatus.Status; st != "" && st != "OK" {
-		return nil, fmt.Errorf("видео недоступно: %s (%s)", st, pr.PlayabilityStatus.Reason)
-	}
-
-	info := &model.VideoInfo{
-		ID:          pr.VideoDetails.VideoID,
-		Title:       pr.VideoDetails.Title,
-		URL:         watchURL,
-		Extractor:   "youtube",
-		Duration:    float64(utils.AtoiDefault(pr.VideoDetails.LengthSeconds, 0)),
-		Uploader:    pr.VideoDetails.Author,
-		ViewCount:   utils.ParseInt64(pr.VideoDetails.ViewCount),
-		Description: pr.VideoDetails.ShortDescription,
-		Thumbnail:   pr.Microformat.PlayerMicroformatRenderer.Thumbnail.URL,
-	}
-	for _, rf := range pr.StreamingData.Formats {
-		info.Formats = append(info.Formats, convert(rf, false))
-	}
-	for _, rf := range pr.StreamingData.AdaptiveFormats {
-		info.Formats = append(info.Formats, convert(rf, true))
+	info, err := ParsePlayerResponse(jsonData)
+	if err != nil {
+		return nil, err
 	}
 	if len(info.Formats) == 0 {
-		return nil, fmt.Errorf("форматы не найдены (требуется расшифровка подписи — фаза 1)")
+		return nil, fmt.Errorf("форматы не найдены (требуется расшифровка подписи — подфаза decipher)")
 	}
 	return info, nil
+}
+
+// IsPlayability — ошибка статуса воспроизводимости (приватное/регион/бот-чек).
+func IsPlayability(err error) bool {
+	var pe *ErrPlayability
+	return errors.As(err, &pe)
+}
+
+func extractVideoID(u *url.URL) string {
+	if id := u.Query().Get("v"); len(id) == 11 {
+		return id
+	}
+	m := reID.FindStringSubmatch(u.String())
+	if m != nil {
+		return m[1]
+	}
+	// youtu.be/<id>
+	if strings.Contains(u.Host, "youtu.be") {
+		p := strings.Trim(u.Path, "/")
+		if len(p) >= 11 {
+			return p[:11]
+		}
+	}
+	return ""
 }
 
 func codecsFromMime(mime string) string {
@@ -136,46 +166,6 @@ func codecsFromMime(mime string) string {
 		}
 	}
 	return ""
-}
-
-func extFromMime(mime string) string {
-	switch {
-	case strings.Contains(mime, "mp4"):
-		return "mp4"
-	case strings.Contains(mime, "webm"):
-		return "webm"
-	default:
-		return "mp4"
-	}
-}
-
-func convert(rf rawFormat, adaptive bool) model.Format {
-	codecs := codecsFromMime(rf.MimeType)
-	isVideo := rf.Height > 0 || strings.HasPrefix(codecs, "av01") || strings.HasPrefix(codecs, "vp") || strings.HasPrefix(codecs, "avc")
-	hasAudio := strings.Contains(codecs, "mp4a") || strings.Contains(codecs, "opus") || strings.Contains(codecs, "aac") || !isVideo
-	if rf.HasVideo != nil {
-		isVideo = *rf.HasVideo
-	}
-	if rf.HasAudio != nil {
-		hasAudio = *rf.HasAudio
-	}
-	vcodec, acodec := "none", "none"
-	if isVideo {
-		vcodec = firstCodec(codecs)
-	}
-	if hasAudio {
-		acodec = audioCodec(codecs)
-	}
-	f := model.Format{
-		ID: strconv.Itoa(rf.Itag), URL: rf.URL, Ext: extFromMime(rf.MimeType),
-		MIMEType: rf.MimeType, VCodec: vcodec, ACodec: acodec, Protocol: "https",
-		Width: rf.Width, Height: rf.Height, FPS: rf.Fps,
-		Filesize: utils.ParseInt64(rf.ContentLength), TBR: float64(rf.Bitrate) / 1000,
-		HasVideo: isVideo, HasAudio: hasAudio, IsAdaptive: adaptive,
-	}
-	f.Quality = qualityScore(f)
-	f.Label = formatLabel(f)
-	return f
 }
 
 func firstCodec(codecs string) string {
