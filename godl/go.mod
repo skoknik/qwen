@@ -1,3 +1,3 @@
-module github.com/user/godl
+module github.com/example/godl
 
 go 1.19
