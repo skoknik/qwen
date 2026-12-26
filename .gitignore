@@ -1,0 +1,12 @@
+godl
+godl.exe
+*.part
+*.mp4
+*.webm
+*.mkv
+*.m4a
+*.mp3
+*.opus
+*.vtt
+*.srt
+coverage.out

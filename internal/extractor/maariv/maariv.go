@@ -1,0 +1,100 @@
+// Package maariv — экстрактор Maariv maariv.co.il (1-to-1 аналог yt_dlp/extractor/maariv.py).
+package maariv
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"regexp"
+
+	"github.com/godl/godl/internal/extractor"
+	"github.com/godl/godl/internal/model"
+)
+
+func init() { extractor.Register(&Extractor{}) }
+
+type Extractor struct{}
+
+func (e *Extractor) Name() string { return "maariv" }
+
+func (e *Extractor) Domains() []string {
+	return []string{"maariv.co.il", "www.maariv.co.il", "tmi.maariv.co.il"}
+}
+
+var reArticleID = regexp.MustCompile(`/Article-(\d+)`)
+
+func (e *Extractor) Accept(u *url.URL) bool {
+	return reArticleID.MatchString(u.Path)
+}
+
+func (e *Extractor) Extract(ctx context.Context, u *url.URL, opts *extractor.Options) (*model.VideoInfo, error) {
+	id := "maariv"
+	if m := reArticleID.FindStringSubmatch(u.Path); m != nil {
+		id = m[1]
+	}
+	apiURL := fmt.Sprintf("https://www.maariv.co.il/api/video/%s", url.PathEscape(id))
+	raw, err := extractor.DownloadWebpage(ctx, apiURL, opts, nil)
+	if err != nil {
+		return nil, fmt.Errorf("Maariv: %w", err)
+	}
+	return ParseVideoJSON(raw, id, u.String())
+}
+
+type maarivVideo struct {
+	Title       string  `json:"title"`
+	Description string  `json:"description"`
+	Duration    float64 `json:"duration"`
+	Thumbnail   string  `json:"thumbnail"`
+	HLS         string  `json:"hls"`
+	MP4         string  `json:"mp4"`
+}
+
+// ParseVideoJSON разбирает JSON-метаданные видеоролика Maariv.
+func ParseVideoJSON(raw, id, pageURL string) (*model.VideoInfo, error) {
+	var v maarivVideo
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return nil, fmt.Errorf("разбор JSON Maariv: %w", err)
+	}
+	var formats []model.Format
+	if v.HLS != "" {
+		formats = append(formats, model.Format{
+			ID:       "maariv-hls",
+			URL:      v.HLS,
+			Ext:      "m3u8",
+			Protocol: "m3u8_native",
+			HasVideo: true,
+			HasAudio: true,
+			Quality:  11080,
+		})
+	}
+	if v.MP4 != "" {
+		formats = append(formats, model.Format{
+			ID:       "maariv-mp4",
+			URL:      v.MP4,
+			Ext:      "mp4",
+			Protocol: "https",
+			HasVideo: true,
+			HasAudio: true,
+			Quality:  10720,
+		})
+	}
+	if len(formats) == 0 {
+		return nil, fmt.Errorf("потоки Maariv %s не найдены", id)
+	}
+	title := v.Title
+	if title == "" {
+		title = "Maariv " + id
+	}
+	return &model.VideoInfo{
+		ID:          id,
+		Title:       title,
+		Description: v.Description,
+		Duration:    v.Duration,
+		Thumbnail:   v.Thumbnail,
+		URL:         pageURL,
+		WebpageURL:  pageURL,
+		Extractor:   "maariv",
+		Formats:     formats,
+	}, nil
+}
